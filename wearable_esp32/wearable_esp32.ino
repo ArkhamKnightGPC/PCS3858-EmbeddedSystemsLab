@@ -29,7 +29,6 @@
 #define ENABLE_MPU6050    1   // 0 = nenhuma comunicacao com o MPU-6050
 #define ENABLE_NETWORK    1   // 0 = sem Wi-Fi/MQTT
 #define ENABLE_NTC        1
-#define MPU_IGNORE_X      0   // 1 = forca g_force so com Y e Z (fallback de diagnostico)
 #define DEBUG_RAW_STREAM  0   // 1 = imprime "IR:..,RED:.." por amostra
 #define NTC_ON_LOW_SIDE   0   // 0 = NTC no 3,3 V e Rref no GND; 1 = o inverso
 
@@ -70,7 +69,6 @@ const float   MPU_LSB_PER_G   = 8192.0f;   // sensibilidade em +-4 g
 const uint8_t MPU_DLPF_94HZ   = 0x02;      // banda do acelerometro ~94 Hz
 
 const unsigned long MPU_READ_INTERVAL = 20;  // 50 Hz
-const int X_SATURATED_SAMPLES_FAULT   = 50;  // ~1 s com X cravado => falha do eixo X
 
 // ------------------------- Deteccao de queda -------------------------
 // Fases: queda livre (g baixo) -> impacto (pico) -> imobilidade (g ~ 1, estavel).
@@ -90,7 +88,7 @@ const unsigned long DEBOUNCE_DELAY = 50;
 const int BATCH_SIZE = 60;   // 50 Hz x 1 s + folga
 
 struct MpuSample {
-  float ax, ay, az;   // ax = 0 quando X ignorado/defeituoso
+  float ax, ay, az;
   float g_force;
 };
 
@@ -101,7 +99,6 @@ struct Shared {
   bool  maxOk = false, mpuOk = false;
   bool  activeFallAlert = false;   // alerta travado ate o botao
   bool  fallInWindow = false;      // queda confirmada na janela atual
-  bool  xFault = false;            // eixo X cravado em fundo de escala
   MpuSample batch[BATCH_SIZE];
   int   n = 0;
   // estatisticas da janela de 1 s
@@ -457,8 +454,6 @@ void readNtcTemperature() {
 static uint8_t mpu6050Address = MPU6050_ADDR_LOW;
 static unsigned long lastMpuInitAttempt = 0;
 static unsigned long lastMpuReadTime = 0;
-static int xSaturatedCount = 0;
-static bool xFault = false;
 static bool activeFallAlert = false;
 
 static bool isMpuId(uint8_t id) {
@@ -487,8 +482,6 @@ bool initMPU6050() {
   readReg8(mpu6050Address, MPU6050_ACCEL_CONFIG, cfg);
   Serial.printf("[MPU] ACCEL_CONFIG=0x%02X (esperado 0x%02X)\n", cfg, MPU_ACCEL_FS_4G);
   if (cfg != MPU_ACCEL_FS_4G) return false;
-  xSaturatedCount = 0;
-  xFault = false;
   return true;
 }
 
@@ -499,7 +492,7 @@ static int16_t readInt16BE() {   // ordem explicita: hi depois lo
 }
 
 // Le so o acelerometro (6 bytes) - menos tempo de barramento que os 14 bytes.
-static bool readSingleMPUSample(MpuSample &s, float &rawAxG) {
+static bool readSingleMPUSample(MpuSample &s) {
   Wire.beginTransmission(mpu6050Address);
   Wire.write(MPU6050_ACCEL_XOUT_H);
   if (Wire.endTransmission() != 0) return false;
@@ -511,27 +504,10 @@ static bool readSingleMPUSample(MpuSample &s, float &rawAxG) {
   int16_t rawAy = readInt16BE();
   int16_t rawAz = readInt16BE();
 
-  // Eixo X cravado em fundo de escala (-32768 / 32767) por ~1 s = defeito de eixo/leitura.
-  if (rawAx == -32768 || rawAx == 32767) xSaturatedCount++; else xSaturatedCount = 0;
-  bool nowFault = xSaturatedCount >= X_SATURATED_SAMPLES_FAULT;
-  if (nowFault && !xFault)
-    Serial.println("[MPU] AVISO: eixo X cravado em fundo de escala; usando so Y e Z (queda menos confiavel).");
-  xFault = nowFault;
-
-  float ax = rawAx / MPU_LSB_PER_G;
-  float ay = rawAy / MPU_LSB_PER_G;
-  float az = rawAz / MPU_LSB_PER_G;
-  rawAxG = ax;
-
-  if (MPU_IGNORE_X || xFault) {
-    s.ax = 0.0f;
-    s.g_force = sqrtf(ay * ay + az * az);
-  } else {
-    s.ax = ax;
-    s.g_force = sqrtf(ax * ax + ay * ay + az * az);
-  }
-  s.ay = ay;
-  s.az = az;
+  s.ax = rawAx / MPU_LSB_PER_G;
+  s.ay = rawAy / MPU_LSB_PER_G;
+  s.az = rawAz / MPU_LSB_PER_G;
+  s.g_force = sqrtf(s.ax * s.ax + s.ay * s.ay + s.az * s.az);
   return true;
 }
 
@@ -658,8 +634,7 @@ static void mpuStep(unsigned long now) {
   }
 
   MpuSample s;
-  float rawAx;
-  if (!readSingleMPUSample(s, rawAx)) {
+  if (!readSingleMPUSample(s)) {
     mpuOk = false;
     fall.reset();
     publishStatusFlags();
@@ -670,8 +645,7 @@ static void mpuStep(unsigned long now) {
 
   LOCK();
   if (shared.n < BATCH_SIZE) shared.batch[shared.n++] = s;
-  shared.xFault = xFault;
-  shared.sumAx += rawAx; shared.sumAy += s.ay; shared.sumAz += s.az; shared.sumG += s.g_force;
+  shared.sumAx += s.ax; shared.sumAy += s.ay; shared.sumAz += s.az; shared.sumG += s.g_force;
   shared.mpuN++;
   UNLOCK();
 }
@@ -871,10 +845,9 @@ void printReport(const Shared &s) {
 #if ENABLE_MPU6050
   if (s.mpuOk && s.mpuN) {
     float n = (float)s.mpuN;
-    Serial.printf("[MPU] medias 1 s: ax=%.3f ay=%.3f az=%.3f | g=%.3f | %lu amostras (esperado ~50)%s\n",
+    Serial.printf("[MPU] medias 1 s: ax=%.3f ay=%.3f az=%.3f | g=%.3f | %lu amostras (esperado ~50)\n",
                   s.sumAx / n, s.sumAy / n, s.sumAz / n, s.sumG / n,
-                  static_cast<unsigned long>(s.mpuN),
-                  s.xFault ? " | EIXO X EM FALHA" : "");
+                  static_cast<unsigned long>(s.mpuN));
     if (fabsf(s.sumG / n - 1.0f) > 0.25f)
       Serial.println("[MPU] AVISO: |g| medio em repouso longe de 1 g -> verifique montagem/calibracao.");
   } else {
