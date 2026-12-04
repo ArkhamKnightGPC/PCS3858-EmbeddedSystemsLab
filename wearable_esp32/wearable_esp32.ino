@@ -71,16 +71,8 @@ const uint8_t MPU_DLPF_94HZ   = 0x02;      // banda do acelerometro ~94 Hz
 const unsigned long MPU_READ_INTERVAL = 20;  // 50 Hz
 
 // ------------------------- Deteccao de queda -------------------------
-// Fases: queda livre (g baixo) -> impacto (pico) -> imobilidade (g ~ 1, estavel).
-// Ajuste com dados reais do usuario; comece por aqui.
-const float FREEFALL_G              = 0.4f;   // g abaixo disso = queda livre
-const int   FREEFALL_MIN_SAMPLES    = 5;      // 5 x 20 ms = 100 ms
-const float IMPACT_G                = 2.5f;   // pico de impacto
-const unsigned long IMPACT_WINDOW_MS = 1000;  // tempo maximo entre queda livre e impacto
-const unsigned long SETTLE_MS        = 400;   // ignora o "quique" logo apos o impacto
-const unsigned long STILL_WINDOW_MS  = 1500;  // janela de imobilidade
-const float STILL_RANGE_G            = 0.30f; // (max-min) de g na janela
-const float STILL_MEAN_TOL_G         = 0.30f; // |media - 1 g|
+// Queda indicada quando a magnitude medida da aceleracao fica abaixo de 0,5 g.
+const float FALL_THRESHOLD_G = 0.5f;
 
 const unsigned long DEBOUNCE_DELAY = 50;
 
@@ -130,7 +122,7 @@ static void takeSnapshot(Shared &out) {
 // ------------------------- Rede / MQTT -------------------------------
 #if ENABLE_NETWORK
 #ifndef WEARABLE_MQTT_BROKER
-#define WEARABLE_MQTT_BROKER "10.79.96.243"
+#define WEARABLE_MQTT_BROKER "10.145.64.243"
 #endif
 const char *MQTT_BROKER = WEARABLE_MQTT_BROKER;
 const uint16_t MQTT_PORT = 1883;
@@ -511,57 +503,18 @@ static bool readSingleMPUSample(MpuSample &s) {
   return true;
 }
 
-// ---- Maquina de estados de queda ------------------------------------
-enum FallPhase : uint8_t { FALL_IDLE, FALL_WAIT_IMPACT, FALL_SETTLE, FALL_WAIT_STILL };
-
+// ---- Detector simples por limiar -----------------------------------
 struct FallDetector {
-  FallPhase phase = FALL_IDLE;
-  int ffCount = 0;
-  unsigned long t0 = 0;
-  float minG = 99.0f, peakG = 0.0f;           // da fase atual
-  float stillMin = 99.0f, stillMax = 0.0f;
-  double stillSum = 0; int stillN = 0;
-  float evMinG = 0, evPeakG = 0;              // do ultimo evento confirmado
+  float evMinG = 0.0f;
+  float evPeakG = 0.0f;
 
-  void reset() { phase = FALL_IDLE; ffCount = 0; minG = 99.0f; peakG = 0.0f; }
-  bool preFall() const { return phase == FALL_WAIT_IMPACT; }
+  void reset() { evMinG = 0.0f; evPeakG = 0.0f; }
 
-  // true quando uma queda e confirmada
-  bool update(float g, unsigned long now) {
-    switch (phase) {
-      case FALL_IDLE:
-        if (g < FREEFALL_G) {
-          if (g < minG) minG = g;
-          if (++ffCount >= FREEFALL_MIN_SAMPLES) { phase = FALL_WAIT_IMPACT; t0 = now; peakG = 0.0f; }
-        } else { ffCount = 0; minG = 99.0f; }
-        break;
-      case FALL_WAIT_IMPACT:
-        if (g < minG) minG = g;
-        if (g > peakG) peakG = g;
-        if (g >= IMPACT_G) { phase = FALL_SETTLE; t0 = now; }
-        else if (now - t0 > IMPACT_WINDOW_MS) reset();   // alarme falso: sem impacto
-        break;
-      case FALL_SETTLE:
-        if (g > peakG) peakG = g;
-        if (now - t0 >= SETTLE_MS) {
-          phase = FALL_WAIT_STILL; t0 = now;
-          stillMin = 99.0f; stillMax = 0.0f; stillSum = 0; stillN = 0;
-        }
-        break;
-      case FALL_WAIT_STILL:
-        if (g < stillMin) stillMin = g;
-        if (g > stillMax) stillMax = g;
-        stillSum += g; stillN++;
-        if (now - t0 >= STILL_WINDOW_MS) {
-          float mean = stillN ? (float)(stillSum / stillN) : 0.0f;
-          bool still = (stillMax - stillMin) < STILL_RANGE_G && fabsf(mean - 1.0f) < STILL_MEAN_TOL_G;
-          evMinG = minG; evPeakG = peakG;
-          reset();
-          return still;
-        }
-        break;
-    }
-    return false;
+  bool update(float g) {
+    if (g >= FALL_THRESHOLD_G) return false;
+    evMinG = g;
+    evPeakG = g;
+    return true;
   }
 };
 static FallDetector fall;
@@ -591,17 +544,15 @@ static void checkButtonPress(unsigned long now) {
   int reading = digitalRead(BUTTON_PIN);
   if (reading != lastButtonState) lastDebounceTime = now;
   if ((now - lastDebounceTime) > DEBOUNCE_DELAY) {
-    if (reading == LOW && (activeFallAlert || fall.phase != FALL_IDLE)) cancelFall();
+    if (reading == LOW && activeFallAlert) cancelFall();
   }
   lastButtonState = reading;
 }
 
-// Pre-queda: motor ligado enquanto espera o impacto. Queda confirmada: pulsa ate o botao.
+// Queda detectada: pulsa ate o botao cancelar o alerta.
 static void motorStep(unsigned long now) {
   if (MOTOR_PIN < 0) return;
-  bool on = false;
-  if (fall.preFall()) on = true;
-  else if (activeFallAlert) on = ((now / 400) % 2) == 0;
+  bool on = activeFallAlert && ((now / 400) % 2) == 0;
   digitalWrite(MOTOR_PIN, on ? HIGH : LOW);
 }
 
@@ -641,7 +592,7 @@ static void mpuStep(unsigned long now) {
     return;
   }
 
-  if (fall.update(s.g_force, now)) onFallConfirmed();
+  if (fall.update(s.g_force) && !activeFallAlert) onFallConfirmed();
 
   LOCK();
   if (shared.n < BATCH_SIZE) shared.batch[shared.n++] = s;
