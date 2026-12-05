@@ -1,0 +1,244 @@
+% vim: expandtab tabstop=2 softtabstop=2 shiftwidth=2
+\documentclass[aspectratio=169, xcolor=table, hyperref={hidelinks}]{beamer}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazilian]{babel}
+\usepackage[alf]{abntex2cite}
+\usepackage{tcolorbox}
+\usepackage[hypcap=false]{caption}
+\usepackage{amsmath, amssymb}
+\usepackage{tabularx, booktabs}
+
+\usepackage{tikz}
+\usetikzlibrary{chains, positioning, shadows, arrows.meta, calc, shapes.geometric, fit}
+
+\usepackage{beamerEPUSP}
+
+\title[PCS3835: Sistemas Embarcados]{Dispositivo Vestível para Monitoramento de Saúde}
+
+\author{Adrian Matheus Oliveira \quad NUSP: 11870944 \\
+Gabriel Pereira de Carvalho \quad NUSP: 11257668 \\
+Henrique Eduardo dos Santos de Souza \quad NUSP: 13679972}
+
+\setcolortheme{blue}
+
+\begin{document}
+\maketitle
+
+%\sectionEPUSP{Seção 1}
+
+\begin{frame}{Motivação}
+  \begin{columns}[T, onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=\linewidth, height=0.65\textheight, keepaspectratio]{images/noticia1.png}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=\linewidth, height=0.65\textheight, keepaspectratio]{images/noticia2.png}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Proposta}
+  \textbf{Problema e Ideia Central:} O projeto propõe um sistema embarcado vestível para monitoramento de sinais fisiológicos (frequência cardíaca, estimativa de oxigenação e temperatura cutânea) e detecção de possíveis quedas, voltado ao acompanhamento de idosos e pessoas com necessidade de supervisão semelhante.
+
+  \vspace{1em}
+  O sistema não se propõe a ser um equipamento de diagnóstico médico, mas sim uma ferramenta de acompanhamento e apoio à supervisão de cuidadores e familiares.
+\end{frame}
+
+\begin{frame}{Requisitos Funcionais}
+  \scriptsize
+  \begin{columns}[T, onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \setlength{\itemsep}{3pt}
+        \item \textbf{RF01:} Atualizar a telemetria na interface a cada 5 s (distinto da taxa interna de amostragem dos sensores).
+        \item \textbf{RF02:} Apresentar alerta na central em até 5 s após confirmação pelo ESP32 (com rede disponível, excluídas janelas de análise/cancelamento).
+        \item \textbf{RF03:} Indicar perda de comunicação após 10 s sem mensagens, mantendo sinalização local (LED/buzzer) se a central estiver inacessível.
+        \item \textbf{RF04:} Identificar possíveis quedas via acelerômetro e giroscópio, permitindo cancelamento antes do envio em caso de falso positivo.
+        \item \textbf{RF05:} Registrar dados fisiológicos e eventos para consulta posterior, preservando sequência e instante de aquisição.
+        \item \textbf{RF06:} Disponibilizar interface web com dados atuais, histórico e estados de alerta.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \setlength{\itemsep}{3pt}
+        \item \textbf{RF07:} Permitir acesso autenticado aos dados armazenados.
+        \item \textbf{RF08:} Detectar e sinalizar amostras inválidas, ausência de dados e falhas de comunicação.
+        \item \textbf{RF09:} Realizar recuperação automática após interrupções temporárias de comunicação.
+        \item \textbf{RF10:} Manter buffer limitado para preservar eventos importantes durante desconexões.
+        \item \textbf{RF11:} Garantir autonomia mínima de 6 horas, dimensionada pelo consumo medido (incluindo picos de transmissão).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Requisitos Não Funcionais}
+  \small
+  \begin{itemize}
+    \setlength{\itemsep}{5pt}
+    \item \textbf{RNF01:} Baixo consumo de energia e dimensões reduzidas visando a conveniência do usuário.
+    \item \textbf{RNF02:} Baixo custo total de fabricação, considerando componentes e montagem.
+    \item \textbf{RNF03:} Operação estável e facilidade de manutenção.
+    \item \textbf{RNF04:} Segurança da comunicação e proteção dos dados armazenados (sem depender exclusivamente da rede como proteção).
+    \item \textbf{RNF05:} Autenticação obrigatória no acesso à interface da central.
+    \item \textbf{RNF06:} Uso eficiente dos recursos computacionais (memória e processamento do ESP32/Raspberry Pi).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Arquitetura do Projeto}
+  \begin{figure}
+    \centering
+    \resizebox{!}{0.8\textheight}{%
+    \begin{tikzpicture}[
+        >=stealth,
+        node distance = 6mm and 10mm,
+        box/.style = {
+            draw,
+            rounded corners=2pt,
+            fill=white,
+            drop shadow={fill=black!30},
+            align=center,
+            inner sep=2mm,
+            minimum height=9mm,
+        },
+        sensor/.style = {box, text width=3.1cm, fill=teal!10},
+        atuador/.style = {box, text width=3.1cm, fill=orange!10},
+        core/.style  = {box, text width=4.4cm, minimum height=12mm, fill=blue!10, font=\bfseries},
+        sub/.style   = {box, text width=3.4cm, fill=blue!5},
+        userbox/.style = {box, text width=3.6cm, fill=green!10},
+        group/.style = {draw, dashed, rounded corners=4pt, inner sep=4mm},
+        grouplabel/.style = {font=\bfseries\small, anchor=south west, inner sep=1mm},
+        arrow/.style = {->, thick},
+    ]
+
+    % ---------- ESP32 ----------
+    \node[core] (esp32) {ESP32\\[1pt] \small Aquisição, filtragem,\\ detecção de eventos};
+
+    % ---------- SENSORES ----------
+    \node[sensor, above=10mm of esp32, xshift=-48mm] (max30102) {Sensor MAX30102\\[1pt] {\scriptsize Freq. Card. + SpO\textsubscript{2}}};
+    \node[sensor, above=10mm of esp32] (termistor) {Sensor Termistor\\[1pt] {\scriptsize Temperatura}};
+    \node[sensor, above=10mm of esp32, xshift=48mm] (mpu6050) {Sensor MPU-6050\\[1pt] {\scriptsize Aceler. + Girosc.}};
+
+    % ---------- USUÁRIO PACIENTE (posicionado após termistor existir) ----------
+    \node[userbox, above=12mm of termistor] (paciente) {Paciente\\[1pt] {\scriptsize Contato via sensores}};
+
+    % ---------- ATUADORES ----------
+    \node[atuador, right=10mm of esp32] (atuadores) {Buzzer + \\ Motor Vibratório\\[1pt] {\scriptsize Botão de Confirmação}};
+
+    % ---------- BROKER MQTT ----------
+    \node[core, below=10mm of esp32] (mqtt) {Broker MQTT\\[1pt] \small Mosquitto via Wi-Fi};
+
+    % ---------- RASPBERRY PI ----------
+    \node[core, below=10mm of mqtt] (rpi) {Raspberry Pi 3B+\\[1pt] \small Central de \\ Acompanhamento};
+
+    % ---------- SUBMÓDULOS DA CENTRAL ----------
+    \node[sub, below=10mm of rpi, xshift=-48mm] (db) {Armazenamento Local\\[1pt] {\scriptsize SQLite}};
+    \node[sub, below=10mm of rpi] (interface) {Interface de Usuário\\[1pt] {\scriptsize Alertas + \\ Histórico de Dados}};
+    \node[sub, below=10mm of rpi, xshift=48mm] (web) {Servidor Web\\[1pt] {\scriptsize Flask + Autenticação}};
+
+    % ---------- USUÁRIO CUIDADOR ----------
+    \node[userbox, below=10mm of interface] (cuidador) {Cuidador / Familiar\\[1pt] {\scriptsize Acesso via Navegador}};
+
+    % ---------- AGRUPAMENTOS (subsistemas) ----------
+    \node[group, fit=(max30102)(termistor)(mpu6050)(esp32)(atuadores)] (grupoESP) {};
+    \node[grouplabel] at (grupoESP.north west) {Dispositivo Vestível};
+
+    \node[group, fit=(rpi)(db)(web)(interface)] (grupoRPI) {};
+    \node[grouplabel] at (grupoRPI.north west) {Central de Acompanhamento};
+
+    % ---------- CONEXÕES ----------
+    \draw[arrow] (paciente) -- (max30102);
+    \draw[arrow] (paciente) -- (termistor);
+    \draw[arrow] (paciente) -- (mpu6050);
+
+    \draw[arrow] (max30102) -- (esp32);
+    \draw[arrow] (termistor) -- (esp32);
+    \draw[arrow] (mpu6050) -- (esp32);
+
+    \draw[<->, thick] (esp32) -- (atuadores);
+
+    \draw[arrow] (esp32) -- (mqtt);
+    \draw[arrow] (mqtt) -- (rpi);
+
+    \draw[<->, thick] (rpi) -- (db);
+    \draw[<->, thick] (rpi) -- (web);
+    \draw[<->, thick] (web) -- (interface);
+
+    \draw[arrow] (interface) -- (cuidador);
+
+    \end{tikzpicture}%
+    }
+    %\caption{Arquitetura do Projeto -- Dispositivo Vestível e Central de Acompanhamento.}
+    \label{fig:arquitetura}
+  \end{figure}
+\end{frame}
+
+%\sectionEPUSP{Seção 2}
+
+\begin{frame}{Protótipo}
+  \begin{figure}
+    \centering
+    \includegraphics[height=0.8\textheight, keepaspectratio]{images/montagem.jpeg}
+    %\caption{Montagem do protótipo}
+    \label{fig:montagem}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{Sensores e Atuadores}
+  \centering
+  % Primeira linha: 3 componentes
+  \begin{minipage}[c]{0.31\textwidth}
+    \centering
+    \includegraphics[width=0.85\linewidth, height=0.33\textheight, keepaspectratio]{images/max30102.jpg}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.31\textwidth}
+    \centering
+    \includegraphics[width=0.85\linewidth, height=0.33\textheight, keepaspectratio]{images/mpu6050.jpg}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.31\textwidth}
+    \centering
+    \includegraphics[width=0.85\linewidth, height=0.33\textheight, keepaspectratio]{images/ntc20k.png}
+  \end{minipage}
+
+  \vspace{0.6em}
+
+  % Segunda linha: 2 componentes centralizados
+  \begin{minipage}[c]{0.35\textwidth}
+    \centering
+    \includegraphics[width=0.85\linewidth, height=0.33\textheight, keepaspectratio]{images/redLedButton.jpeg}
+  \end{minipage}\hspace{2em}
+  \begin{minipage}[c]{0.35\textwidth}
+    \centering
+    \includegraphics[width=0.85\linewidth, height=0.33\textheight, keepaspectratio]{images/vibration_motor.jpeg}
+  \end{minipage}
+\end{frame}
+
+%\sectionEPUSP{Seção 3}
+
+\begin{frame}{Dashboard no server side (Raspberry Pi)}
+  \begin{figure}
+    \centering
+    \includegraphics[height=0.88\textheight, keepaspectratio]{images/dashboard.png}
+    \label{fig:dashboard}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{Dashboard no server side (Raspberry Pi)}
+  \begin{figure}
+    \centering
+    \includegraphics[height=0.65\textheight, keepaspectratio]{images/logs.png}
+    \label{fig:logs}
+  \end{figure}
+\end{frame}
+
+
+%\bibliographystyle{abntex2-alf}
+%\begin{frame}[allowframebreaks]
+%  \frametitle{Referências Bibliográficas}
+%  \bibliography{refs}
+%\end{frame}
+
+\end{document}
