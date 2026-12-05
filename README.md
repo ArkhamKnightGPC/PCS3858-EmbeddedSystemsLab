@@ -6,7 +6,9 @@ Open electronics project for a biometric monitoring system with an [ESP32](https
 
 **A video demonstration for the project's initial prototype presentation is [available on Youtube](https://youtu.be/4NxQbYR5aoM).**
 
-<img src="imagens/Interface_FingerDetected.PNG" alt="Rpi3B+ Web App" width="95%">
+<img src="ppt/source/images/dashboard.png" alt="Rpi3B+ Web App" width="95%">
+
+<img src="ppt/source/images/logs.png" alt="Rpi3B+ Web App" width="95%">
 
 ## Table of contents
 - [System overview](#system-overview)
