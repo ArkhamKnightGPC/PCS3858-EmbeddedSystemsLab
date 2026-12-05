@@ -44,11 +44,11 @@ export WEB_PORT="5000"
 
 ## Correções e operação — 06/11/2026
 
-O IP confirmado da Raspberry Pi é `10.197.100.243`. O dashboard fica em
-`http://10.197.100.243:5000`. O processo Flask escuta em `0.0.0.0`; o subscriber
+O IP informado para a Raspberry Pi é `10.145.64.243`. O dashboard fica em
+`http://10.145.64.243:5000`. O processo Flask escuta em `0.0.0.0`; o subscriber
 usa `127.0.0.1:1883` por padrão porque roda na mesma Raspberry que o Mosquitto.
 Se o broker estiver configurado para escutar somente no IP da interface de rede,
-configure `MQTT_BROKER=10.197.100.243` também no servidor.
+configure `MQTT_BROKER=10.145.64.243` também no servidor.
 
 `MQTT_USERNAME`, `MQTT_PASSWORD` e `MQTT_TOPIC` são lidos do ambiente. Não há
 usuário/senha fixos no código. Use uma conta existente no Mosquitto com permissão
